@@ -60,9 +60,19 @@ function phl_clean_old_combined_cache() {
 
     foreach ($subdirectories as $directory) {
         $files = glob($directory . '/PHL-combined-*');
-        $files = array_filter($files, 'is_file');
+        // Solo combinados terminados (.css/.js), nunca los temporales de una escritura en curso.
+        $files = array_filter($files, function($file) {
+            return is_file($file) && preg_match('/\\.(css|js)$/', $file);
+        });
 
         $max_files = (int) phl_theme_config('cache.max_combined_files', 5);
+
+        // Temporales de escrituras que no terminaron (más de una hora).
+        foreach (glob($directory . '/PHL-combined-*.tmp*') as $temp_file) {
+            if (is_file($temp_file) && filemtime($temp_file) < time() - HOUR_IN_SECONDS) {
+                @unlink($temp_file);
+            }
+        }
 
         if (count($files) > $max_files) {
             usort($files, function($a, $b) {
@@ -90,9 +100,20 @@ add_action('wp', function() {
 
 // FUNCIONES AUXILIARES DE ASSETS
 // ==============================
+// Ruta y URL de la caché de combinados, sin tocar el disco.
+function phl_combined_cache_location($type) {
+    $upload_dir = wp_upload_dir(null, false);
+
+    return array(
+        'path' => trailingslashit($upload_dir['basedir']) . 'PHL-cache/' . $type . '/',
+        'url'  => trailingslashit($upload_dir['baseurl']) . 'PHL-cache/' . $type . '/',
+    );
+}
+
+// Crea el directorio de caché y sus ficheros de protección. Solo se llama al generar un combinado.
 function phl_prepare_combined_cache_dir($type) {
-    $upload_dir = wp_upload_dir();
-    $cache_dir = trailingslashit($upload_dir['basedir']) . 'PHL-cache/' . $type . '/';
+    $cache = phl_combined_cache_location($type);
+    $cache_dir = $cache['path'];
 
     wp_mkdir_p($cache_dir);
 
@@ -107,10 +128,7 @@ function phl_prepare_combined_cache_dir($type) {
         file_put_contents($htaccess_path, $htaccess_content);
     }
 
-    return array(
-        'path' => $cache_dir,
-        'url'  => trailingslashit($upload_dir['baseurl']) . 'PHL-cache/' . $type . '/',
-    );
+    return $cache;
 }
 
 function phl_get_asset_files($directory, $extension) {
@@ -127,28 +145,43 @@ function phl_get_asset_files($directory, $extension) {
     return $files;
 }
 
-// Combina CSS sin minificarlo con regex agresivas.
-function phl_combine_css($css_dir) {
-    $css_files = phl_get_asset_files($css_dir, 'css');
-    $combined_content = '';
+// Combina en un único fichero todos los archivos de un tipo (sin minificar).
+// En cada visita solo se consulta la fecha y el tamaño de los archivos: el contenido
+// se lee y se escribe únicamente cuando alguno cambia (nueva huella => nuevo fichero).
+function phl_combine_assets($directory, $extension) {
+    $files = phl_get_asset_files($directory, $extension);
 
-    foreach ($css_files as $file) {
-        $combined_content .= "/* === $file === */\n" . file_get_contents($css_dir . $file) . "\n";
-    }
-
-    if ($combined_content === '') {
+    if (empty($files)) {
         return false;
     }
 
-    $version = md5($combined_content);
-    $combined_filename = 'PHL-combined-' . $version . '.css';
-    $cache = phl_prepare_combined_cache_dir('css');
+    $fingerprint = '';
+    foreach ($files as $file) {
+        $path = $directory . $file;
+        $fingerprint .= $file . '|' . filemtime($path) . '|' . filesize($path) . "\n";
+    }
+
+    $version = md5($fingerprint);
+    $combined_filename = 'PHL-combined-' . $version . '.' . $extension;
+    $cache = phl_combined_cache_location($extension);
     $combined_path = $cache['path'] . $combined_filename;
 
-    if (!file_exists($combined_path) || file_get_contents($combined_path) !== $combined_content) {
-        $result = file_put_contents($combined_path, $combined_content);
+    if (!file_exists($combined_path)) {
+        $combined_content = '';
+        foreach ($files as $file) {
+            $combined_content .= "/* === $file === */\n" . file_get_contents($directory . $file) . "\n";
+        }
 
-        if ($result === false) {
+        $cache = phl_prepare_combined_cache_dir($extension);
+
+        // Escritura atómica: se escribe en un temporal y se renombra, para que ninguna
+        // visita simultánea reciba el fichero a medias.
+        $temp_path = $combined_path . '.' . uniqid('tmp', true);
+        if (file_put_contents($temp_path, $combined_content, LOCK_EX) === false) {
+            return false;
+        }
+        if (!rename($temp_path, $combined_path)) {
+            @unlink($temp_path);
             return false;
         }
     }
@@ -157,6 +190,11 @@ function phl_combine_css($css_dir) {
         'url'     => $cache['url'] . $combined_filename,
         'version' => $version,
     );
+}
+
+// Se mantienen por compatibilidad.
+function phl_combine_css($css_dir) {
+    return phl_combine_assets($css_dir, 'css');
 }
 
 // FUNCIONES AUXILIARES de FUENTES
@@ -212,34 +250,6 @@ function phl_detect_font_weight_style($font_name) {
 
 // FUNCIONES AUXILIARES de JS
 // ==========================
-// Combina JS sin minificarlo con regex agresivas.
 function phl_combine_js($js_dir) {
-    $js_files = phl_get_asset_files($js_dir, 'js');
-    $combined_content = '';
-
-    foreach ($js_files as $file) {
-        $combined_content .= "/* === $file === */\n" . file_get_contents($js_dir . $file) . "\n";
-    }
-
-    if ($combined_content === '') {
-        return false;
-    }
-
-    $version = md5($combined_content);
-    $combined_filename = 'PHL-combined-' . $version . '.js';
-    $cache = phl_prepare_combined_cache_dir('js');
-    $combined_path = $cache['path'] . $combined_filename;
-
-    if (!file_exists($combined_path) || file_get_contents($combined_path) !== $combined_content) {
-        $result = file_put_contents($combined_path, $combined_content);
-
-        if ($result === false) {
-            return false;
-        }
-    }
-
-    return array(
-        'url'     => $cache['url'] . $combined_filename,
-        'version' => $version,
-    );
+    return phl_combine_assets($js_dir, 'js');
 }

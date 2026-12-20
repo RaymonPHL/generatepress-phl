@@ -9,7 +9,8 @@ Versión 1.0
 
 ## Uso
 Agrega tus archivos personalizados en las carpetas correspondientes dentro de `/resources/`,
-    se incluirán y minimizarán de manera automática en la manera de lo posible salvo images.
+    se incluirán de manera automática (salvo imágenes). En producción los CSS y los JS se **combinan** en un único fichero cada uno, sin minimizar;
+    el combinado se regenera solo cuando cambia la fecha o el tamaño de algún archivo y se guarda en `/wp-content/uploads/PHL-cache/`.
 Mantener sin tocar los archivos `PHL-*` porque podrían ser cambiados en la siguiente versión.
 
 Activa o desactiva el debug desde `theme.config.php` usando `assets.debug_mode`.
