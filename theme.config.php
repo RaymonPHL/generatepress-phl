@@ -9,7 +9,7 @@ return array(
     ),
 
     'cache' => array(
-        // Probabilidad de limpieza de caché en cada carga (1 = siempre, 0 = nunca).
+        // Porcentaje de visitas (0-100) en las que se limpian los combinados antiguos. 1 = 1 %, 100 = siempre, 0 = nunca.
         'cleanup_probability' => 1,
         // Número máximo de archivos combinados que se guardan en caché.
         'max_combined_files' => 5,
